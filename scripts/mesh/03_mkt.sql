@@ -1,0 +1,145 @@
+-- Ask Mesh: aggregates computed in Snowflake from the mounted Marketplace listings.
+-- Methods mirror the Global Mesh app (scripts/extract-marketplace.sql + scripts/build-data.mjs) so numbers match on screen.
+-- Run after: PUT file://scripts/mesh/build/whitespace_cells.ndjson @STRATOSIGNAL_MESH.MKT.APP_DATA_STAGE (see run-mkt.sh)
+USE ROLE ACCOUNTADMIN;
+USE WAREHOUSE STRATOSIGNAL_MESH_WH;
+USE SCHEMA STRATOSIGNAL_MESH.MKT;
+
+-- Country polygons (Overture Maps divisions, land only) used to label cells.
+CREATE OR REPLACE TEMPORARY TABLE COUNTRY_POLY AS
+SELECT COUNTRY AS ISO2, NAMES:primary::STRING AS COUNTRY_NAME, GEOMETRY
+FROM OVERTURE_DIVISIONS.CARTO.DIVISION_AREA
+WHERE SUBTYPE = 'country' AND IS_LAND;
+
+-- 1. GPS interference per H3 res-3 cell (GPSJam method on Wingbits NACp; 2025-08-12 12:00-12:20 UTC)
+CREATE OR REPLACE TABLE GPS_INTERFERENCE_CELLS COMMENT = 'GPS/GNSS interference per H3 res-3 cell from Wingbits ADS-B NACp (Marketplace). Snapshot 2025-08-12 12:00-12:20 UTC.' AS
+WITH per_ac AS (
+  SELECT H3_LATLNG_TO_CELL_STRING(LA, LO, 3) AS hex, H, AVG(NP) AS avg_nacp, MIN(N) AS min_nic, COUNT(*) AS msgs
+  FROM MKT_WINGBITS_ADSB.PUBLIC.AIRCRAFTPOSITIONDATA
+  WHERE LA BETWEEN -90 AND 90 AND LO BETWEEN -180 AND 180 AND NP IS NOT NULL
+  GROUP BY 1, 2),
+cell AS (
+  SELECT hex, COUNT(*) AS aircraft, COUNT_IF(avg_nacp < 8) AS degraded, ROUND(AVG(avg_nacp), 2) AS mean_nacp,
+         ROUND(AVG(min_nic), 2) AS mean_nic, SUM(msgs) AS msgs,
+         ST_Y(H3_CELL_TO_POINT(hex)) AS lat, ST_X(H3_CELL_TO_POINT(hex)) AS lon
+  FROM per_ac GROUP BY hex),
+scored AS (
+  SELECT *, IFF(aircraft >= 3, GREATEST(0, 100 * (degraded - 1) / aircraft), NULL) AS score FROM cell)
+SELECT s.hex AS H3_CELL, ROUND(s.lat, 3) AS LAT, ROUND(s.lon, 3) AS LON,
+  s.aircraft AS AIRCRAFT, s.degraded AS DEGRADED_AIRCRAFT, s.mean_nacp AS MEAN_NACP, s.mean_nic AS MEAN_NIC, s.msgs AS POSITION_REPORTS,
+  ROUND(s.score, 1) AS INTERFERENCE_SCORE,
+  CASE WHEN s.score IS NULL THEN 'Low traffic' WHEN s.score > 10 THEN 'High' WHEN s.score >= 2 THEN 'Medium' ELSE 'Low' END AS INTERFERENCE_LEVEL,
+  CASE
+    WHEN s.lat BETWEEN 53 AND 61 AND s.lon BETWEEN 13 AND 30 THEN 'Baltic & Kaliningrad'
+    WHEN s.lat BETWEEN 36 AND 47 AND s.lon BETWEEN 26 AND 42 THEN 'Black Sea & Türkiye'
+    WHEN s.lat BETWEEN 27 AND 36.5 AND s.lon BETWEEN 28 AND 38 THEN 'Eastern Med & Levant'
+    WHEN s.lat BETWEEN 38 AND 44 AND s.lon BETWEEN 42 AND 50.5 THEN 'Caucasus'
+    WHEN s.lat BETWEEN 22 AND 38 AND s.lon BETWEEN 38 AND 58 THEN 'Iraq & the Gulf'
+    WHEN s.lat BETWEEN 8 AND 26 AND s.lon BETWEEN 92 AND 103 THEN 'Myanmar & Thailand'
+    ELSE 'Rest of world' END AS HOTSPOT_REGION,
+  c.COUNTRY_NAME AS COUNTRY,
+  'MARKETPLACE' AS DATA_CLASS, 'Wingbits ADS-B (MKT_WINGBITS_ADSB)' AS SOURCE
+FROM scored s
+LEFT JOIN COUNTRY_POLY c ON ST_CONTAINS(c.GEOMETRY, ST_POINT(s.lon, s.lat))
+QUALIFY ROW_NUMBER() OVER (PARTITION BY s.hex ORDER BY c.COUNTRY_NAME) = 1;
+
+-- 2. Aircraft x hotspot region presence (one row per aircraft per region it was seen in)
+CREATE OR REPLACE TABLE AIRCRAFT_REGION_PRESENCE COMMENT = 'Each aircraft (ICAO hex) per region it reported positions in, with its navigation accuracy there. Wingbits ADS-B, 2025-08-12 12:00-12:20 UTC.' AS
+WITH p AS (
+  SELECT H, TRIM(F) AS cs, C AS cat, LA, LO, AB, GS, NP,
+    CASE
+      WHEN LA BETWEEN 53 AND 61 AND LO BETWEEN 13 AND 30 THEN 'Baltic & Kaliningrad'
+      WHEN LA BETWEEN 36 AND 47 AND LO BETWEEN 26 AND 42 THEN 'Black Sea & Türkiye'
+      WHEN LA BETWEEN 27 AND 36.5 AND LO BETWEEN 28 AND 38 THEN 'Eastern Med & Levant'
+      WHEN LA BETWEEN 38 AND 44 AND LO BETWEEN 42 AND 50.5 THEN 'Caucasus'
+      WHEN LA BETWEEN 22 AND 38 AND LO BETWEEN 38 AND 58 THEN 'Iraq & the Gulf'
+      WHEN LA BETWEEN 8 AND 26 AND LO BETWEEN 92 AND 103 THEN 'Myanmar & Thailand'
+      ELSE 'Rest of world' END AS region
+  FROM MKT_WINGBITS_ADSB.PUBLIC.AIRCRAFTPOSITIONDATA
+  WHERE LA BETWEEN -90 AND 90 AND LO BETWEEN -180 AND 180)
+SELECT H AS AIRCRAFT_ICAO, region AS HOTSPOT_REGION, ANY_VALUE(cs) AS CALLSIGN, ANY_VALUE(cat) AS ADSB_CATEGORY,
+  COUNT(*) AS POSITION_REPORTS, ROUND(AVG(NP), 2) AS AVG_NACP, IFF(AVG(NP) < 8, TRUE, FALSE) AS GPS_DEGRADED,
+  ROUND(MAX(AB)) AS MAX_ALTITUDE_FT, ROUND(AVG(GS)) AS AVG_GROUND_SPEED_KT,
+  ROUND(AVG(LA), 3) AS AVG_LAT, ROUND(AVG(LO), 3) AS AVG_LON,
+  'MARKETPLACE' AS DATA_CLASS, 'Wingbits ADS-B (MKT_WINGBITS_ADSB)' AS SOURCE
+FROM p GROUP BY H, region;
+
+-- 3. Terrestrial cell towers per H3 res-3 cell (OpenCelliD, CC BY-SA 4.0)
+CREATE OR REPLACE TABLE TOWER_CELLS COMMENT = 'Terrestrial cell towers per H3 res-3 cell from OpenCelliD (Marketplace, CC BY-SA 4.0). Crowd-sourced: absence means none on record.' AS
+WITH t AS (SELECT H3_LATLNG_TO_CELL_STRING(LAT::FLOAT, LON::FLOAT, 3) hex, RADIO, MCC, CELL_RANGE
+           FROM MKT_OPENCELLID.PUBLIC.RAW_CELL_TOWERS WHERE LAT BETWEEN -85 AND 85 AND LON BETWEEN -180 AND 180)
+SELECT hex AS H3_CELL, ROUND(ST_Y(H3_CELL_TO_POINT(hex)), 3) AS LAT, ROUND(ST_X(H3_CELL_TO_POINT(hex)), 3) AS LON,
+  COUNT(*) AS TOWERS, COUNT_IF(RADIO='GSM') AS GSM_2G, COUNT_IF(RADIO='UMTS') AS UMTS_3G, COUNT_IF(RADIO='LTE') AS LTE_4G, COUNT_IF(RADIO='NR') AS NR_5G,
+  MODE(MCC)::STRING AS MCC, ROUND(MEDIAN(CELL_RANGE)) AS MEDIAN_RANGE_M,
+  'MARKETPLACE' AS DATA_CLASS, 'OpenCelliD (MKT_OPENCELLID)' AS SOURCE
+FROM t GROUP BY hex;
+
+-- 4. Whitespace: every H3 res-2 cell on Earth with tower coverage, land/ocean and real flights observed.
+CREATE OR REPLACE FILE FORMAT NDJSON TYPE = JSON;
+CREATE OR REPLACE TEMPORARY TABLE WS_RAW (V VARIANT);
+COPY INTO WS_RAW FROM @APP_DATA_STAGE/whitespace_cells.ndjson FILE_FORMAT = (FORMAT_NAME = NDJSON);
+CREATE OR REPLACE TABLE WHITESPACE_CELLS COMMENT = 'Every H3 res-2 cell (~87,000 km2) on Earth: OpenCelliD towers, land/ocean, and Wingbits flights observed. ZERO towers = terrestrial whitespace (no towers on record).' AS
+SELECT w.V:h::STRING AS H3_CELL, w.V:lat::FLOAT AS LAT, w.V:lon::FLOAT AS LON,
+  IFF(w.V:land::INT = 1, 'Land', 'Ocean') AS SURFACE,
+  w.V:t::INT AS TOWERS, IFF(w.V:t::INT > 0, TRUE, FALSE) AS HAS_TERRESTRIAL_COVERAGE,
+  w.V:f::INT AS FLIGHTS_OBSERVED,
+  c.COUNTRY_NAME AS COUNTRY,
+  'MARKETPLACE' AS DATA_CLASS, 'OpenCelliD + Wingbits (Marketplace)' AS SOURCE
+FROM WS_RAW w
+LEFT JOIN COUNTRY_POLY c ON ST_CONTAINS(c.GEOMETRY, ST_POINT(w.V:lon::FLOAT, w.V:lat::FLOAT))
+QUALIFY ROW_NUMBER() OVER (PARTITION BY w.V:h::STRING ORDER BY c.COUNTRY_NAME) = 1;
+
+-- 5. Strait of Hormuz vessels, two one-hour AIS snapshots (Lloyd's List Intelligence)
+CREATE OR REPLACE TABLE HORMUZ_VESSELS COMMENT = 'Vessels in the Strait of Hormuz AIS sample (Lloyds List Intelligence, Marketplace): 2026-02-10 vs 2026-03-15, one hour each. SPOOF_LIKE = consecutive 10-min positions implying > 60 kn over > 20 km.' AS
+WITH a AS (
+  SELECT 'Feb 10 2026' snap, '2026-02-10'::DATE snap_date, MMSI, VESSEL_NAME, TYPE_CARGO, SPEED_OVER_GROUND sog, NAVIGATION_STATUS nav, DESTINATION dest, DRAUGHT dr, LATITUDE lat, LONGITUDE lon,
+         DATEDIFF('second','2026-02-10 05:00:00'::TIMESTAMP_NTZ, TIMESTAMP) s
+  FROM MKT_LLI_HORMUZ.MARKETPLACE_LISTINGS_SCHEMA.SEAORBIS_HORMUZ_20260210_SAMPLE_DATA_SV
+  UNION ALL
+  SELECT 'Mar 15 2026', '2026-03-15'::DATE, MMSI, VESSEL_NAME, TYPE_CARGO, SPEED_OVER_GROUND, NAVIGATION_STATUS, DESTINATION, DRAUGHT, LATITUDE, LONGITUDE,
+         DATEDIFF('second','2026-03-15 05:00:00'::TIMESTAMP_NTZ, TIMESTAMP)
+  FROM MKT_LLI_HORMUZ.MARKETPLACE_LISTINGS_SCHEMA.SEAORBIS_HORMUZ_20260315_SAMPLE_DATA_SV),
+meta AS (SELECT snap, MMSI, MAX(VESSEL_NAME) name, MODE(TYPE_CARGO) typ, ROUND(AVG(sog),1) sog, MODE(nav) nav, MAX(dest) dest, MAX(dr) draught FROM a GROUP BY 1, 2),
+p AS (SELECT * FROM a WHERE lat IS NOT NULL AND lon IS NOT NULL AND lat <> 0
+      QUALIFY ROW_NUMBER() OVER (PARTITION BY snap, MMSI, FLOOR(s/600) ORDER BY s) = 1),
+seg AS (
+  SELECT snap, snap_date, MMSI, lat, lon, s,
+    HAVERSINE(LAG(lat) OVER (PARTITION BY snap, MMSI ORDER BY s), LAG(lon) OVER (PARTITION BY snap, MMSI ORDER BY s), lat, lon) AS km,
+    GREATEST(1, s - LAG(s) OVER (PARTITION BY snap, MMSI ORDER BY s)) / 3600 AS hrs
+  FROM p),
+agg AS (
+  SELECT snap, ANY_VALUE(snap_date) snap_date, MMSI, COUNT(*) pts,
+    ROUND(AVG(lat), 4) clat, ROUND(AVG(lon), 4) clon,
+    ROUND(MAX(km / 1.852 / hrs)) max_kn,
+    COUNT_IF(km / 1.852 / hrs > 60 AND km > 20) jumps,
+    ROUND(MAX(IFF(km / 1.852 / hrs > 60 AND km > 20, km, NULL))) max_jump_km
+  FROM seg GROUP BY snap, MMSI)
+SELECT g.snap AS SNAPSHOT, g.snap_date AS SNAPSHOT_DATE, g.MMSI::STRING AS MMSI, NULLIF(TRIM(m.name), '') AS VESSEL_NAME,
+  m.typ AS AIS_TYPE_CODE,
+  CASE WHEN m.typ BETWEEN 80 AND 89 THEN 'Tanker' WHEN m.typ BETWEEN 70 AND 79 THEN 'Cargo' WHEN m.typ BETWEEN 60 AND 69 THEN 'Passenger'
+       WHEN m.typ = 30 THEN 'Fishing' WHEN m.typ BETWEEN 31 AND 59 THEN 'Tug / service' ELSE 'Other / unknown' END AS VESSEL_TYPE,
+  m.sog AS AVG_SPEED_KN, m.nav AS NAV_STATUS_CODE,
+  CASE m.nav WHEN 0 THEN 'Under way (engine)' WHEN 1 THEN 'At anchor' WHEN 5 THEN 'Moored' WHEN 8 THEN 'Under way (sailing)' WHEN 15 THEN 'Not defined' ELSE 'Other' END AS NAV_STATUS,
+  NULLIF(TRIM(m.dest), '') AS DESTINATION, m.draught AS DRAUGHT_M, g.pts AS TRACK_POINTS,
+  g.clat AS LAT, g.clon AS LON, g.max_kn AS MAX_IMPLIED_SPEED_KN, g.jumps AS POSITION_JUMPS, g.max_jump_km AS MAX_JUMP_KM,
+  IFF(g.jumps > 0, TRUE, FALSE) AS SPOOF_LIKE,
+  'MARKETPLACE' AS DATA_CLASS, 'Lloyds List Intelligence AIS (MKT_LLI_HORMUZ)' AS SOURCE
+FROM agg g JOIN meta m ON m.snap = g.snap AND m.MMSI = g.MMSI;
+
+-- 6. FEMA National Risk Index, every US county
+CREATE OR REPLACE TABLE US_COUNTY_RISK COMMENT = 'FEMA National Risk Index by US county (kipi.ai Marketplace listing).' AS
+SELECT STCOFIPS AS COUNTY_FIPS, COUNTY AS COUNTY_NAME, STATEABBRV AS STATE, POPULATION, ROUND(BUILDVALUE) AS BUILDING_VALUE_USD,
+  ROUND(RISK_SCORE, 1) AS RISK_SCORE, RISK_RATNG AS RISK_RATING, ROUND(EAL_VALT) AS EXPECTED_ANNUAL_LOSS_USD,
+  ROUND(SOVI_SCORE, 1) AS SOCIAL_VULNERABILITY_SCORE, ROUND(RESL_SCORE, 1) AS COMMUNITY_RESILIENCE_SCORE,
+  ROUND(HRCN_RISKS, 1) AS HURRICANE_RISK_SCORE, ROUND(WFIR_RISKS, 1) AS WILDFIRE_RISK_SCORE, ROUND(ERQK_RISKS, 1) AS EARTHQUAKE_RISK_SCORE,
+  ROUND(CFLD_RISKS, 1) AS COASTAL_FLOOD_RISK_SCORE, ROUND(TRND_RISKS, 1) AS TORNADO_RISK_SCORE,
+  'MARKETPLACE' AS DATA_CLASS, 'FEMA National Risk Index (MKT_FEMA_NRI)' AS SOURCE
+FROM MKT_FEMA_NRI.NRI_SCH.NRI_COUNTIES;
+
+-- 7. Ambee natural-disaster events (trial listing)
+CREATE OR REPLACE TABLE HAZARD_EVENTS COMMENT = 'Natural disaster / hazard events from Ambee (Marketplace trial listing).' AS
+SELECT "event_id"::STRING AS EVENT_ID, "event_type"::STRING AS EVENT_TYPE, "event_name"::STRING AS EVENT_NAME, TRY_TO_DATE(TO_VARCHAR("date")) AS EVENT_DATE,
+  "lat"::FLOAT AS LAT, COALESCE("lng", "lon")::FLOAT AS LON, "country_code"::STRING AS COUNTRY_CODE, "state"::STRING AS STATE, "city"::STRING AS CITY,
+  "continent"::STRING AS CONTINENT, "alert_level"::STRING AS ALERT_LEVEL, "source"::STRING AS EVENT_SOURCE,
+  'MARKETPLACE' AS DATA_CLASS, 'Ambee Natural Disasters (MKT_AMBEE_DISASTERS)' AS SOURCE
+FROM MKT_AMBEE_DISASTERS.ND.ND_ACTUALS WHERE "lat" IS NOT NULL;

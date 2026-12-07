@@ -1,0 +1,17 @@
+version: 1
+artifacts:
+  - path: STRATOSIGNAL_BUSINESS_SV.sv.yaml
+    type: semantic_view
+    targets:
+      default:
+        object: STRATOSIGNAL_MESH.CORE.STRATOSIGNAL_BUSINESS_SV
+  - path: MESH_OPERATIONS_SV.sv.yaml
+    type: semantic_view
+    targets:
+      default:
+        object: STRATOSIGNAL_MESH.MKT.MESH_OPERATIONS_SV
+  - path: ASK_MESH.agent.yaml
+    type: cortex_agent
+    targets:
+      default:
+        object: STRATOSIGNAL_MESH.AGENTS.ASK_MESH

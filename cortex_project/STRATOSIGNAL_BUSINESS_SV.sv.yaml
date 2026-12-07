@@ -1,0 +1,512 @@
+name: STRATOSIGNAL_BUSINESS_SV
+description: >-
+  StratoSignal Communications business performance. REPORTED quarterly results Q1 2024 - Q3 2026 taken verbatim from
+  StratoSignal's fictional quarterly results: total/service revenue, revenue by service line, OEBITDA,
+  net income, billable subscribers and monthly ARPU by segment, plus public milestones. Also SYNTHETIC
+  (fictional) customer accounts, channel partners and monthly usage for demo questions about segments and partners.
+  Every table has DATA_CLASS (REPORTED or SYNTHETIC); always say which one a number comes from.
+tables:
+  - name: quarterly_summary
+    description: One row per fiscal quarter with StratoSignal's reported headline results (REPORTED). $ in millions, subscribers in thousands.
+    base_table: {database: STRATOSIGNAL_MESH, schema: CORE, table: QUARTERLY_SUMMARY}
+    primary_key: {columns: [QUARTER_LABEL]}
+    dimensions:
+      - name: quarter_label
+        expr: QUARTER_LABEL
+        data_type: VARCHAR
+        description: Fiscal quarter label such as 'Q3 2026'. Sort chronologically by period_end, not alphabetically.
+        synonyms: [quarter, fiscal quarter, period]
+        sample_values: [Q1 2024, Q4 2025, Q3 2026]
+      - name: fiscal_year
+        expr: FISCAL_YEAR
+        data_type: NUMBER
+        synonyms: [year]
+      - name: fiscal_quarter
+        expr: FISCAL_QUARTER
+        data_type: NUMBER
+        description: Quarter number 1-4
+      - name: release_title
+        expr: RELEASE_TITLE
+        data_type: VARCHAR
+      - name: source_url
+        expr: SOURCE_URL
+        data_type: VARCHAR
+        description: Source reference (NULL for fictional demo data)
+      - name: notes
+        expr: "TRIM(REGEXP_REPLACE(NOTES, '[^.;]*Apogee Launch[^.;]*[.;]?', ''))"
+        data_type: VARCHAR
+        description: Analyst notes on one-offs (e.g. AeroTrace consolidated from Q3 2026, acquisition gain in net income). Apogee Launch references are omitted for StratoSignal-only briefings.
+      - name: data_class
+        expr: DATA_CLASS
+        data_type: VARCHAR
+    time_dimensions:
+      - name: period_end
+        expr: PERIOD_END
+        data_type: DATE
+        description: Last day of the fiscal quarter
+        synonyms: [quarter end, date]
+      - name: release_date
+        expr: RELEASE_DATE
+        data_type: DATE
+    facts:
+      - name: total_revenue_musd
+        expr: TOTAL_REVENUE_MUSD
+        data_type: NUMBER
+      - name: service_revenue_musd
+        expr: SERVICE_REVENUE_MUSD
+        data_type: NUMBER
+      - name: oebitda_musd
+        expr: OEBITDA_MUSD
+        data_type: NUMBER
+      - name: net_income_musd
+        expr: NET_INCOME_MUSD
+        data_type: NUMBER
+      - name: total_billable_subs_k
+        expr: TOTAL_BILLABLE_SUBS_K
+        data_type: NUMBER
+    metrics:
+      - name: total_revenue
+        expr: SUM(total_revenue_musd)
+        description: Total revenue in $ millions (as reported)
+        synonyms: [revenue, sales, top line]
+      - name: service_revenue
+        expr: SUM(service_revenue_musd)
+        description: Service revenue (commercial + government) in $ millions
+      - name: oebitda
+        expr: SUM(oebitda_musd)
+        description: Operational EBITDA (non-GAAP, as reported) in $ millions
+        synonyms: [operational ebitda, ebitda, OEBITDA]
+      - name: oebitda_margin_pct
+        expr: ROUND(100 * SUM(oebitda_musd) / NULLIF(SUM(total_revenue_musd), 0), 1)
+        description: OEBITDA as a percent of total revenue
+        synonyms: [ebitda margin, margin]
+      - name: net_income
+        expr: SUM(net_income_musd)
+        description: GAAP net income in $ millions
+      - name: total_billable_subscribers_k
+        expr: SUM(total_billable_subs_k)
+        description: Total billable subscribers at quarter end, thousands. Point-in-time; do not add across quarters.
+        synonyms: [subscribers, subs, billable subscribers]
+  - name: revenue_by_line
+    description: Quarterly revenue by reported service line (REPORTED), $ millions.
+    base_table: {database: STRATOSIGNAL_MESH, schema: CORE, table: REVENUE_BY_LINE}
+    primary_key: {columns: [QUARTER_LABEL, SERVICE_LINE]}
+    dimensions:
+      - name: line_quarter_label
+        expr: QUARTER_LABEL
+        data_type: VARCHAR
+        synonyms: [quarter]
+      - name: line_fiscal_year
+        expr: FISCAL_YEAR
+        data_type: NUMBER
+      - name: service_line
+        expr: SERVICE_LINE
+        data_type: VARCHAR
+        description: Revenue line as reported
+        synonyms: [revenue line, product line, business line]
+        sample_values: [Commercial voice & data, Commercial IoT data, Commercial broadband, Hosted payload & other data, Government service, Subscriber equipment, Engineering & support]
+      - name: line_group
+        expr: LINE_GROUP
+        data_type: VARCHAR
+        sample_values: [Commercial service, Government service, Equipment, Engineering & support]
+    time_dimensions:
+      - name: line_period_end
+        expr: PERIOD_END
+        data_type: DATE
+        synonyms: [quarter end]
+    facts:
+      - name: revenue_musd
+        expr: REVENUE_MUSD
+        data_type: NUMBER
+    metrics:
+      - name: line_revenue
+        expr: SUM(revenue_musd)
+        description: Revenue for the service line(s), $ millions
+        synonyms: [segment revenue, line revenue, revenue mix]
+  - name: subscribers_by_segment
+    description: Billable subscribers (thousands) and monthly ARPU (USD) by segment at quarter end (REPORTED). ARPU only for commercial segments.
+    base_table: {database: STRATOSIGNAL_MESH, schema: CORE, table: SUBSCRIBERS_BY_SEGMENT}
+    primary_key: {columns: [QUARTER_LABEL, SEGMENT]}
+    dimensions:
+      - name: sub_quarter_label
+        expr: QUARTER_LABEL
+        data_type: VARCHAR
+        synonyms: [quarter]
+      - name: sub_fiscal_year
+        expr: FISCAL_YEAR
+        data_type: NUMBER
+      - name: subscriber_segment
+        expr: SEGMENT
+        data_type: VARCHAR
+        synonyms: [segment, subscriber type]
+        sample_values: [Commercial voice & data, Commercial IoT, Commercial broadband, Government voice & data, Government IoT]
+      - name: segment_group
+        expr: SEGMENT_GROUP
+        data_type: VARCHAR
+        sample_values: [Commercial, Government]
+    time_dimensions:
+      - name: sub_period_end
+        expr: PERIOD_END
+        data_type: DATE
+    facts:
+      - name: subscribers_k
+        expr: SUBSCRIBERS_K
+        data_type: NUMBER
+      - name: arpu_usd
+        expr: ARPU_USD
+        data_type: NUMBER
+    metrics:
+      - name: segment_subscribers_k
+        expr: SUM(subscribers_k)
+        description: Billable subscribers in thousands at quarter end (point-in-time; never add across quarters)
+        synonyms: [subscribers, subs]
+      - name: arpu
+        expr: AVG(arpu_usd)
+        description: Average monthly revenue per user in USD for the segment (commercial segments only)
+        synonyms: [ARPU, average revenue per user]
+  - name: milestones
+    description: Public StratoSignal milestones (partnerships, products, corporate events) for chart annotations (REPORTED).
+    base_table: {database: STRATOSIGNAL_MESH, schema: CORE, table: MILESTONES}
+    primary_key: {columns: [EVENT_DATE, TITLE]}
+    dimensions:
+      - name: milestone_title
+        expr: TITLE
+        data_type: VARCHAR
+        synonyms: [event, milestone]
+        sample_values: [AeroTrace acquisition closed, PNT ASIC commercially available, Apogee Launch merger agreement]
+      - name: milestone_category
+        expr: CATEGORY
+        data_type: VARCHAR
+      - name: milestone_detail
+        expr: DETAIL
+        data_type: VARCHAR
+    time_dimensions:
+      - name: event_date
+        expr: EVENT_DATE
+        data_type: DATE
+    metrics:
+      - name: milestone_count
+        expr: COUNT(*)
+  - name: customers
+    description: SYNTHETIC (fictional) StratoSignal customer accounts for demo questions. Not real companies.
+    base_table: {database: STRATOSIGNAL_MESH, schema: SYNTH, table: CUSTOMERS}
+    primary_key: {columns: [CUSTOMER_ID]}
+    dimensions:
+      - name: customer_id
+        expr: CUSTOMER_ID
+        data_type: VARCHAR
+      - name: customer_name
+        expr: CUSTOMER_NAME
+        data_type: VARCHAR
+        synonyms: [customer, account]
+      - name: customer_segment
+        expr: SEGMENT
+        data_type: VARCHAR
+        synonyms: [vertical, market, customer segment]
+        sample_values: [Maritime, Aviation, IoT & asset tracking, Government & public safety, Energy & mining]
+      - name: customer_region
+        expr: REGION
+        data_type: VARCHAR
+        sample_values: [Americas, EMEA, APAC, Middle East]
+      - name: customer_country
+        expr: COUNTRY
+        data_type: VARCHAR
+      - name: customer_partner_id
+        expr: PARTNER_ID
+        data_type: VARCHAR
+      - name: stratosignal_products
+        expr: STRATOSIGNAL_PRODUCTS
+        data_type: VARCHAR
+    time_dimensions:
+      - name: contract_renewal_date
+        expr: CONTRACT_RENEWAL_DATE
+        data_type: DATE
+    facts:
+      - name: annual_contract_value_musd
+        expr: ANNUAL_CONTRACT_VALUE_MUSD
+        data_type: NUMBER
+      - name: health_score
+        expr: HEALTH_SCORE
+        data_type: NUMBER
+    metrics:
+      - name: customer_count
+        expr: COUNT(DISTINCT CUSTOMER_ID)
+      - name: total_acv_musd
+        expr: SUM(annual_contract_value_musd)
+        description: Annual contract value in $ millions (SYNTHETIC)
+        synonyms: [ACV, contract value]
+      - name: avg_health_score
+        expr: AVG(health_score)
+  - name: partners
+    description: SYNTHETIC (fictional) channel partners.
+    base_table: {database: STRATOSIGNAL_MESH, schema: SYNTH, table: PARTNERS}
+    primary_key: {columns: [PARTNER_ID]}
+    dimensions:
+      - name: partner_id
+        expr: PARTNER_ID
+        data_type: VARCHAR
+      - name: partner_name
+        expr: PARTNER_NAME
+        data_type: VARCHAR
+        synonyms: [partner, service provider, reseller]
+      - name: partner_type
+        expr: PARTNER_TYPE
+        data_type: VARCHAR
+      - name: partner_region
+        expr: PARTNER_REGION
+        data_type: VARCHAR
+  - name: usage_monthly
+    description: SYNTHETIC monthly usage per customer Jan 2024 - Oct 2026 (devices, data, voice, SBM messages, PNT devices, GNSS interference alerts, service revenue).
+    base_table: {database: STRATOSIGNAL_MESH, schema: SYNTH, table: USAGE_MONTHLY}
+    primary_key: {columns: [CUSTOMER_ID, MONTH]}
+    dimensions:
+      - name: usage_customer_id
+        expr: CUSTOMER_ID
+        data_type: VARCHAR
+      - name: usage_segment
+        expr: SEGMENT
+        data_type: VARCHAR
+        synonyms: [segment]
+      - name: usage_region
+        expr: REGION
+        data_type: VARCHAR
+      - name: usage_partner_id
+        expr: PARTNER_ID
+        data_type: VARCHAR
+    time_dimensions:
+      - name: usage_month
+        expr: MONTH
+        data_type: DATE
+        synonyms: [month]
+    facts:
+      - name: active_devices
+        expr: ACTIVE_DEVICES
+        data_type: NUMBER
+      - name: data_mb
+        expr: DATA_MB
+        data_type: NUMBER
+      - name: voice_minutes
+        expr: VOICE_MINUTES
+        data_type: NUMBER
+      - name: sbm_messages
+        expr: SBM_MESSAGES
+        data_type: NUMBER
+      - name: pnt_enabled_devices
+        expr: PNT_ENABLED_DEVICES
+        data_type: NUMBER
+      - name: gnss_interference_alerts
+        expr: GNSS_INTERFERENCE_ALERTS
+        data_type: NUMBER
+      - name: service_revenue_usd
+        expr: SERVICE_REVENUE_USD
+        data_type: NUMBER
+    metrics:
+      - name: total_active_devices
+        expr: SUM(active_devices)
+        description: Active devices (SYNTHETIC). Point-in-time per month; do not add across months.
+      - name: total_data_mb
+        expr: SUM(data_mb)
+      - name: total_voice_minutes
+        expr: SUM(voice_minutes)
+      - name: total_sbd_messages
+        expr: SUM(sbm_messages)
+      - name: total_pnt_enabled_devices
+        expr: SUM(pnt_enabled_devices)
+        synonyms: [PNT adoption, PNT devices]
+      - name: total_gnss_interference_alerts
+        expr: SUM(gnss_interference_alerts)
+        synonyms: [jamming alerts, GPS interference alerts, spoofing alerts]
+      - name: synthetic_service_revenue_usd
+        expr: SUM(service_revenue_usd)
+        description: SYNTHETIC per-customer service revenue in USD (not reported figures)
+relationships:
+  - name: line_to_quarter
+    left_table: revenue_by_line
+    right_table: quarterly_summary
+    relationship_columns:
+      - {left_column: QUARTER_LABEL, right_column: QUARTER_LABEL}
+  - name: segment_to_quarter
+    left_table: subscribers_by_segment
+    right_table: quarterly_summary
+    relationship_columns:
+      - {left_column: QUARTER_LABEL, right_column: QUARTER_LABEL}
+  - name: usage_to_customer
+    left_table: usage_monthly
+    right_table: customers
+    relationship_columns:
+      - {left_column: CUSTOMER_ID, right_column: CUSTOMER_ID}
+  - name: customer_to_partner
+    left_table: customers
+    right_table: partners
+    relationship_columns:
+      - {left_column: PARTNER_ID, right_column: PARTNER_ID}
+module_custom_instructions:
+  sql_generation: |
+    Order quarterly results chronologically by period_end (never alphabetically by quarter label).
+    Revenue figures are $ millions; subscribers are thousands; ARPU is USD per month. Round to 1 decimal (ARPU to 2).
+    Subscribers and active devices are point-in-time values: never add them across quarters or months. For a year, use the Q4 (or latest) quarter.
+    For year-over-year comparisons of a quarter, compare to the same quarter of the prior fiscal year.
+    Fiscal-year totals summed from quarters can differ from the reported annual total by about $0.1M because quarters are rounded (reported FY2025 revenue is $540.5M, OEBITDA $307.1M).
+    Hosted payload & other data includes AeroTrace from Q3 2026 (acquisition closed July 2, 2026); call this out when it matters.
+    Always include data_class or make clear whether figures are REPORTED or SYNTHETIC.
+  question_categorization: |
+    Handles StratoSignal financial results, revenue by line, subscribers, ARPU, OEBITDA, milestones, and synthetic customers, partners and usage.
+    Questions about aircraft, ships, GPS jamming, cell towers, coverage whitespace, hazards or counties belong to a different data source.
+verified_queries:
+  - name: q3_2026_headline_results
+    question: "Give me a one-minute brief on StratoSignal's Q3 2026 results"
+    verified_by: maintainer
+    verified_at: 1794355200
+    use_as_onboarding_question: true
+    sql: |
+      SELECT quarter_label, period_end, total_revenue_musd, service_revenue_musd, oebitda_musd,
+        ROUND(100 * oebitda_musd / NULLIF(total_revenue_musd, 0), 1) AS oebitda_margin_pct,
+        net_income_musd, total_billable_subs_k, notes
+      FROM __quarterly_summary
+      WHERE quarter_label IN ('Q3 2025', 'Q3 2026')
+      ORDER BY period_end
+  - name: revenue_by_line_q3_2026_vs_q3_2025
+    question: "What was revenue by service line in Q3 2026 compared with Q3 2025?"
+    verified_by: maintainer
+    verified_at: 1794355200
+    use_as_onboarding_question: true
+    sql: |
+      SELECT service_line, line_quarter_label, line_period_end, SUM(revenue_musd) AS line_revenue
+      FROM __revenue_by_line
+      WHERE line_quarter_label IN ('Q3 2025', 'Q3 2026')
+      GROUP BY service_line, line_quarter_label, line_period_end
+      ORDER BY service_line, line_period_end
+  - name: quarterly_revenue_trend
+    question: "Show total revenue by quarter"
+    verified_by: maintainer
+    verified_at: 1794355200
+    use_as_onboarding_question: true
+    sql: |
+      SELECT quarter_label, period_end, SUM(total_revenue_musd) AS total_revenue
+      FROM __quarterly_summary
+      GROUP BY quarter_label, period_end
+      ORDER BY period_end
+  - name: revenue_mix_shift_since_2025
+    question: "How has the revenue mix by service line shifted since 2025?"
+    verified_by: maintainer
+    verified_at: 1794355200
+    sql: |
+      SELECT line_quarter_label, line_period_end, service_line, SUM(revenue_musd) AS line_revenue,
+        ROUND(100 * SUM(revenue_musd) / SUM(SUM(revenue_musd)) OVER (PARTITION BY line_quarter_label), 1) AS pct_of_quarter_revenue
+      FROM __revenue_by_line
+      WHERE line_period_end >= '2025-01-01'
+      GROUP BY line_quarter_label, line_period_end, service_line
+      ORDER BY line_period_end, service_line
+  - name: hosted_payload_trend
+    question: "What's driving the hosted payload +121%, and is it durable? Show hosted payload and other revenue by quarter"
+    verified_by: maintainer
+    verified_at: 1794355200
+    sql: |
+      SELECT line_quarter_label, line_period_end, SUM(revenue_musd) AS line_revenue
+      FROM __revenue_by_line
+      WHERE service_line = 'Hosted payload & other data'
+      GROUP BY line_quarter_label, line_period_end
+      ORDER BY line_period_end
+  - name: arpu_by_segment_over_time
+    question: "Show ARPU by segment over time"
+    verified_by: maintainer
+    verified_at: 1794355200
+    use_as_onboarding_question: true
+    sql: |
+      SELECT sub_quarter_label, sub_period_end, subscriber_segment, ROUND(AVG(arpu_usd), 2) AS arpu
+      FROM __subscribers_by_segment
+      WHERE segment_group = 'Commercial'
+      GROUP BY sub_quarter_label, sub_period_end, subscriber_segment
+      ORDER BY sub_period_end, subscriber_segment
+  - name: arpu_change_yoy
+    question: "Which segment's ARPU is eroding year over year?"
+    verified_by: maintainer
+    verified_at: 1794355200
+    sql: |
+      SELECT subscriber_segment,
+        ROUND(AVG(IFF(sub_quarter_label = 'Q3 2025', arpu_usd, NULL)), 2) AS arpu_q3_2025,
+        ROUND(AVG(IFF(sub_quarter_label = 'Q3 2026', arpu_usd, NULL)), 2) AS arpu_q3_2026,
+        ROUND(100 * (AVG(IFF(sub_quarter_label = 'Q3 2026', arpu_usd, NULL)) - AVG(IFF(sub_quarter_label = 'Q3 2025', arpu_usd, NULL)))
+          / NULLIF(AVG(IFF(sub_quarter_label = 'Q3 2025', arpu_usd, NULL)), 0), 1) AS yoy_change_pct
+      FROM __subscribers_by_segment
+      WHERE sub_quarter_label IN ('Q3 2025', 'Q3 2026') AND segment_group = 'Commercial'
+      GROUP BY subscriber_segment
+      ORDER BY yoy_change_pct
+  - name: subscribers_by_segment_trend
+    question: "How have billable subscribers by segment changed by quarter?"
+    verified_by: maintainer
+    verified_at: 1794355200
+    sql: |
+      SELECT sub_quarter_label, sub_period_end, subscriber_segment, SUM(subscribers_k) AS segment_subscribers_k
+      FROM __subscribers_by_segment
+      GROUP BY sub_quarter_label, sub_period_end, subscriber_segment
+      ORDER BY sub_period_end, subscriber_segment
+  - name: oebitda_margin_trend
+    question: "What is the OEBITDA margin by quarter?"
+    verified_by: maintainer
+    verified_at: 1794355200
+    sql: |
+      SELECT quarter_label, period_end, SUM(total_revenue_musd) AS total_revenue, SUM(oebitda_musd) AS oebitda,
+        ROUND(100 * SUM(oebitda_musd) / NULLIF(SUM(total_revenue_musd), 0), 1) AS oebitda_margin_pct
+      FROM __quarterly_summary
+      GROUP BY quarter_label, period_end
+      ORDER BY period_end
+  - name: annual_revenue_and_oebitda
+    question: "What were total revenue and OEBITDA for each fiscal year?"
+    verified_by: maintainer
+    verified_at: 1794355200
+    sql: |
+      SELECT fiscal_year, SUM(total_revenue_musd) AS total_revenue, SUM(oebitda_musd) AS oebitda,
+        ROUND(100 * SUM(oebitda_musd) / NULLIF(SUM(total_revenue_musd), 0), 1) AS oebitda_margin_pct
+      FROM __quarterly_summary
+      GROUP BY fiscal_year
+      ORDER BY fiscal_year
+  - name: iot_subscriber_growth
+    question: "How fast are commercial IoT subscribers growing?"
+    verified_by: maintainer
+    verified_at: 1794355200
+    sql: |
+      SELECT sub_quarter_label, sub_period_end, SUM(subscribers_k) AS segment_subscribers_k,
+        ROUND(100 * (SUM(subscribers_k) / LAG(SUM(subscribers_k), 4) OVER (ORDER BY sub_period_end) - 1), 1) AS yoy_growth_pct
+      FROM __subscribers_by_segment
+      WHERE subscriber_segment = 'Commercial IoT'
+      GROUP BY sub_quarter_label, sub_period_end
+      ORDER BY sub_period_end
+  - name: milestones_list
+    question: "What were the key StratoSignal milestones in 2026?"
+    verified_by: maintainer
+    verified_at: 1794355200
+    sql: |
+      SELECT event_date, milestone_title, milestone_category, milestone_detail
+      FROM __milestones
+      WHERE event_date >= '2026-01-01'
+      ORDER BY event_date
+  - name: synthetic_usage_by_segment
+    question: "What is monthly service revenue by customer segment in our synthetic usage data?"
+    verified_by: maintainer
+    verified_at: 1794355200
+    sql: |
+      SELECT usage_month, usage_segment, SUM(service_revenue_usd) AS synthetic_service_revenue_usd
+      FROM __usage_monthly
+      GROUP BY usage_month, usage_segment
+      ORDER BY usage_month, usage_segment
+  - name: acv_by_partner
+    question: "Which channel partners manage the most annual contract value?"
+    verified_by: maintainer
+    verified_at: 1794355200
+    sql: |
+      SELECT p.partner_name, p.partner_region, COUNT(DISTINCT c.customer_id) AS customer_count,
+        SUM(c.annual_contract_value_musd) AS total_acv_musd
+      FROM __customers AS c
+      JOIN __partners AS p ON c.customer_partner_id = p.partner_id
+      GROUP BY p.partner_name, p.partner_region
+      ORDER BY total_acv_musd DESC
+  - name: gnss_alerts_trend_by_region
+    question: "How are GNSS interference alerts trending by region?"
+    verified_by: maintainer
+    verified_at: 1794355200
+    sql: |
+      SELECT usage_month, usage_region, SUM(gnss_interference_alerts) AS total_gnss_interference_alerts
+      FROM __usage_monthly
+      GROUP BY usage_month, usage_region
+      ORDER BY usage_month, usage_region

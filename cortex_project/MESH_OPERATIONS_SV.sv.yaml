@@ -1,0 +1,681 @@
+name: MESH_OPERATIONS_SV
+description: >-
+  Global Mesh operations and market data computed in Snowflake from Snowflake Marketplace listings (MARKETPLACE):
+  GPS/GNSS interference from Wingbits ADS-B navigation accuracy (2025-08-12 12:00-12:20 UTC), aircraft by hotspot region,
+  Strait of Hormuz vessel AIS snapshots (Lloyd's List Intelligence, Feb 10 vs Mar 15 2026) with spoof-like position jumps,
+  OpenCelliD terrestrial cell towers and global coverage whitespace (H3 cells with no towers on record), FEMA National Risk
+  Index by US county, and Ambee natural-hazard events. SYNTHETIC customer links map fictional StratoSignal customers to real
+  vessels and aircraft so exposure questions can be answered. Always state the data class and snapshot window.
+tables:
+  - name: gps_cells
+    description: GPS interference per H3 resolution-3 cell (MARKETPLACE, Wingbits). Score = GPSJam method (percent of aircraft with NACp < 8, minus one aircraft), null when fewer than 3 aircraft.
+    base_table: {database: STRATOSIGNAL_MESH, schema: MKT, table: GPS_INTERFERENCE_CELLS}
+    primary_key: {columns: [H3_CELL]}
+    dimensions:
+      - name: gps_h3_cell
+        expr: H3_CELL
+        data_type: VARCHAR
+        description: H3 resolution-3 cell id (hex string)
+      - name: hotspot_region
+        expr: HOTSPOT_REGION
+        data_type: VARCHAR
+        description: Named GNSS-interference hotspot region (or Rest of world)
+        synonyms: [region, hotspot, area]
+        sample_values: [Baltic & Kaliningrad, Black Sea & Türkiye, Eastern Med & Levant, Caucasus, Iraq & the Gulf, Myanmar & Thailand, Rest of world]
+      - name: gps_country
+        expr: COUNTRY
+        data_type: VARCHAR
+        description: Country containing the cell center (land only; null over water)
+        synonyms: [country]
+      - name: interference_level
+        expr: INTERFERENCE_LEVEL
+        data_type: VARCHAR
+        sample_values: [High, Medium, Low, Low traffic]
+      - name: gps_lat
+        expr: LAT
+        data_type: NUMBER
+        description: Cell center latitude
+      - name: gps_lon
+        expr: LON
+        data_type: NUMBER
+        description: Cell center longitude
+    facts:
+      - name: aircraft
+        expr: AIRCRAFT
+        data_type: NUMBER
+      - name: degraded_aircraft
+        expr: DEGRADED_AIRCRAFT
+        data_type: NUMBER
+      - name: interference_score
+        expr: INTERFERENCE_SCORE
+        data_type: NUMBER
+      - name: mean_nacp
+        expr: MEAN_NACP
+        data_type: NUMBER
+    metrics:
+      - name: aircraft_cell_observations
+        expr: SUM(aircraft)
+        description: Aircraft observed summed over cells (an aircraft crossing several cells counts in each)
+      - name: pct_aircraft_gps_degraded
+        expr: ROUND(100 * SUM(degraded_aircraft) / NULLIF(SUM(aircraft), 0), 1)
+        description: Percent of aircraft observations reporting degraded GPS accuracy (NACp < 8)
+        synonyms: [jamming rate, interference rate, degraded GPS rate, GPS jamming percentage]
+      - name: high_interference_cells
+        expr: COUNT_IF(INTERFERENCE_LEVEL = 'High')
+        synonyms: [jamming hotspots, red cells]
+      - name: avg_interference_score
+        expr: ROUND(AVG(interference_score), 1)
+  - name: aircraft_presence
+    description: One row per aircraft per hotspot region it reported positions in (MARKETPLACE, Wingbits ADS-B, 20-minute snapshot).
+    base_table: {database: STRATOSIGNAL_MESH, schema: MKT, table: AIRCRAFT_REGION_PRESENCE}
+    primary_key: {columns: [AIRCRAFT_ICAO, HOTSPOT_REGION]}
+    dimensions:
+      - name: aircraft_icao
+        expr: AIRCRAFT_ICAO
+        data_type: VARCHAR
+        synonyms: [aircraft id, ICAO hex]
+      - name: aircraft_region
+        expr: HOTSPOT_REGION
+        data_type: VARCHAR
+        synonyms: [region]
+        sample_values: [Baltic & Kaliningrad, Black Sea & Türkiye, Caucasus, Rest of world]
+      - name: callsign
+        expr: CALLSIGN
+        data_type: VARCHAR
+        synonyms: [flight number]
+      - name: adsb_category
+        expr: ADSB_CATEGORY
+        data_type: VARCHAR
+        description: ADS-B emitter category (A1 light ... A5 heavy, A7 rotorcraft)
+      - name: gps_degraded
+        expr: GPS_DEGRADED
+        data_type: BOOLEAN
+        description: TRUE when the aircraft's average NACp in that region was below 8
+      - name: aircraft_avg_lat
+        expr: AVG_LAT
+        data_type: NUMBER
+      - name: aircraft_avg_lon
+        expr: AVG_LON
+        data_type: NUMBER
+    facts:
+      - name: position_reports
+        expr: POSITION_REPORTS
+        data_type: NUMBER
+      - name: aircraft_avg_nacp
+        expr: AVG_NACP
+        data_type: NUMBER
+      - name: max_altitude_ft
+        expr: MAX_ALTITUDE_FT
+        data_type: NUMBER
+    metrics:
+      - name: aircraft_count
+        expr: COUNT(DISTINCT AIRCRAFT_ICAO)
+        description: Distinct aircraft
+        synonyms: [aviation traffic, flights, number of aircraft]
+      - name: gps_degraded_aircraft_count
+        expr: COUNT(DISTINCT IFF(GPS_DEGRADED, AIRCRAFT_ICAO, NULL))
+        synonyms: [jammed aircraft, aircraft with degraded GPS]
+  - name: vessels
+    description: Vessels in the Strait of Hormuz AIS sample (MARKETPLACE, Lloyd's List Intelligence), one row per vessel per one-hour snapshot (Feb 10 2026 vs Mar 15 2026).
+    base_table: {database: STRATOSIGNAL_MESH, schema: MKT, table: HORMUZ_VESSELS}
+    primary_key: {columns: [SNAPSHOT, MMSI]}
+    dimensions:
+      - name: snapshot
+        expr: SNAPSHOT
+        data_type: VARCHAR
+        sample_values: [Feb 10 2026, Mar 15 2026]
+      - name: mmsi
+        expr: MMSI
+        data_type: VARCHAR
+      - name: vessel_name
+        expr: VESSEL_NAME
+        data_type: VARCHAR
+        synonyms: [ship name]
+      - name: vessel_type
+        expr: VESSEL_TYPE
+        data_type: VARCHAR
+        synonyms: [ship type]
+        sample_values: [Tanker, Cargo, Passenger, Fishing, Tug / service, Other / unknown]
+      - name: nav_status
+        expr: NAV_STATUS
+        data_type: VARCHAR
+      - name: destination
+        expr: DESTINATION
+        data_type: VARCHAR
+      - name: spoof_like
+        expr: SPOOF_LIKE
+        data_type: BOOLEAN
+        description: TRUE when consecutive 10-minute positions implied > 60 knots over > 20 km (GNSS spoofing signature)
+        synonyms: [spoofed, impossible jump]
+      - name: vessel_lat
+        expr: LAT
+        data_type: NUMBER
+      - name: vessel_lon
+        expr: LON
+        data_type: NUMBER
+    time_dimensions:
+      - name: snapshot_date
+        expr: SNAPSHOT_DATE
+        data_type: DATE
+    facts:
+      - name: avg_speed_kn
+        expr: AVG_SPEED_KN
+        data_type: NUMBER
+      - name: position_jumps
+        expr: POSITION_JUMPS
+        data_type: NUMBER
+      - name: max_jump_km
+        expr: MAX_JUMP_KM
+        data_type: NUMBER
+      - name: draught_m
+        expr: DRAUGHT_M
+        data_type: NUMBER
+    metrics:
+      - name: vessel_count
+        expr: COUNT(*)
+        synonyms: [ships, traffic, maritime traffic, vessels]
+      - name: spoof_like_vessels
+        expr: COUNT_IF(SPOOF_LIKE)
+        synonyms: [spoofed vessels, vessels with impossible jumps]
+      - name: pct_vessels_spoof_like
+        expr: ROUND(100 * COUNT_IF(SPOOF_LIKE) / NULLIF(COUNT(*), 0), 1)
+      - name: total_position_jumps
+        expr: SUM(position_jumps)
+  - name: towers
+    description: Terrestrial cell towers per H3 resolution-3 cell (MARKETPLACE, OpenCelliD crowd-sourced; absence = none on record).
+    base_table: {database: STRATOSIGNAL_MESH, schema: MKT, table: TOWER_CELLS}
+    primary_key: {columns: [H3_CELL]}
+    dimensions:
+      - name: tower_h3_cell
+        expr: H3_CELL
+        data_type: VARCHAR
+      - name: mcc
+        expr: MCC
+        data_type: VARCHAR
+        description: Most common mobile country code in the cell
+      - name: tower_lat
+        expr: LAT
+        data_type: NUMBER
+      - name: tower_lon
+        expr: LON
+        data_type: NUMBER
+    facts:
+      - name: tower_count
+        expr: TOWERS
+        data_type: NUMBER
+      - name: lte_4g
+        expr: LTE_4G
+        data_type: NUMBER
+      - name: nr_5g
+        expr: NR_5G
+        data_type: NUMBER
+      - name: gsm_2g
+        expr: GSM_2G
+        data_type: NUMBER
+      - name: umts_3g
+        expr: UMTS_3G
+        data_type: NUMBER
+    metrics:
+      - name: total_towers
+        expr: SUM(tower_count)
+        synonyms: [cell towers, cell sites]
+      - name: total_5g_towers
+        expr: SUM(nr_5g)
+      - name: total_4g_towers
+        expr: SUM(lte_4g)
+  - name: whitespace
+    description: Every H3 resolution-2 cell on Earth (~87,000 km2 each) with OpenCelliD tower count, land/ocean and real Wingbits flights observed (MARKETPLACE). Whitespace = no towers on record.
+    base_table: {database: STRATOSIGNAL_MESH, schema: MKT, table: WHITESPACE_CELLS}
+    primary_key: {columns: [H3_CELL]}
+    dimensions:
+      - name: ws_h3_cell
+        expr: H3_CELL
+        data_type: VARCHAR
+        description: H3 resolution-2 cell id (hex string)
+      - name: surface
+        expr: SURFACE
+        data_type: VARCHAR
+        sample_values: [Land, Ocean]
+      - name: ws_country
+        expr: COUNTRY
+        data_type: VARCHAR
+        description: Country containing the cell center (land cells only; null over ocean)
+        synonyms: [country, region]
+      - name: has_terrestrial_coverage
+        expr: HAS_TERRESTRIAL_COVERAGE
+        data_type: BOOLEAN
+        description: TRUE when at least one cell tower is on record in the cell
+      - name: ws_lat
+        expr: LAT
+        data_type: NUMBER
+      - name: ws_lon
+        expr: LON
+        data_type: NUMBER
+    facts:
+      - name: ws_towers
+        expr: TOWERS
+        data_type: NUMBER
+      - name: flights_observed
+        expr: FLIGHTS_OBSERVED
+        data_type: NUMBER
+    metrics:
+      - name: cell_count
+        expr: COUNT(*)
+      - name: whitespace_cells
+        expr: COUNT_IF(NOT HAS_TERRESTRIAL_COVERAGE)
+        synonyms: [uncovered cells, no coverage, dark cells]
+      - name: pct_cells_without_towers
+        expr: ROUND(100 * COUNT_IF(NOT HAS_TERRESTRIAL_COVERAGE) / NULLIF(COUNT(*), 0), 1)
+        synonyms: [whitespace percent, percent uncovered]
+      - name: total_flights_observed
+        expr: SUM(flights_observed)
+        description: Real flights (Wingbits sample) that crossed the cells
+        synonyms: [air traffic, demand]
+  - name: county_risk
+    description: FEMA National Risk Index for every US county (MARKETPLACE, kipi.ai).
+    base_table: {database: STRATOSIGNAL_MESH, schema: MKT, table: US_COUNTY_RISK}
+    primary_key: {columns: [COUNTY_FIPS]}
+    dimensions:
+      - name: county_fips
+        expr: COUNTY_FIPS
+        data_type: VARCHAR
+      - name: county_name
+        expr: COUNTY_NAME
+        data_type: VARCHAR
+        synonyms: [county]
+      - name: state
+        expr: STATE
+        data_type: VARCHAR
+        description: Two-letter state abbreviation
+      - name: risk_rating
+        expr: RISK_RATING
+        data_type: VARCHAR
+        sample_values: [Very High, Relatively High, Relatively Moderate, Relatively Low, Very Low]
+    facts:
+      - name: population
+        expr: POPULATION
+        data_type: NUMBER
+      - name: risk_score
+        expr: RISK_SCORE
+        data_type: NUMBER
+      - name: expected_annual_loss_usd
+        expr: EXPECTED_ANNUAL_LOSS_USD
+        data_type: NUMBER
+      - name: hurricane_risk_score
+        expr: HURRICANE_RISK_SCORE
+        data_type: NUMBER
+      - name: wildfire_risk_score
+        expr: WILDFIRE_RISK_SCORE
+        data_type: NUMBER
+      - name: community_resilience_score
+        expr: COMMUNITY_RESILIENCE_SCORE
+        data_type: NUMBER
+    metrics:
+      - name: county_count
+        expr: COUNT(*)
+      - name: total_expected_annual_loss_usd
+        expr: SUM(expected_annual_loss_usd)
+        synonyms: [EAL, expected annual loss]
+      - name: total_population
+        expr: SUM(population)
+      - name: avg_risk_score
+        expr: ROUND(AVG(risk_score), 1)
+  - name: hazard_events
+    description: Natural hazard / disaster events from Ambee (MARKETPLACE trial listing).
+    base_table: {database: STRATOSIGNAL_MESH, schema: MKT, table: HAZARD_EVENTS}
+    primary_key: {columns: [EVENT_ID]}
+    dimensions:
+      - name: event_id
+        expr: EVENT_ID
+        data_type: VARCHAR
+      - name: event_type
+        expr: EVENT_TYPE
+        data_type: VARCHAR
+        description: Ambee hazard type code (FL, SW, EQ, TC, DR, TN, ET, Misc); prefer event_type_name
+      - name: event_type_name
+        expr: EVENT_TYPE_NAME
+        data_type: VARCHAR
+        synonyms: [hazard type, disaster type, event type]
+        sample_values: [Flood, Severe weather, Earthquake, Tropical cyclone, Drought, Tsunami, Extreme temperature, Other alert]
+      - name: event_name
+        expr: EVENT_NAME
+        data_type: VARCHAR
+      - name: event_country_code
+        expr: COUNTRY_CODE
+        data_type: VARCHAR
+      - name: event_state
+        expr: STATE
+        data_type: VARCHAR
+      - name: alert_level
+        expr: ALERT_LEVEL
+        data_type: VARCHAR
+      - name: event_lat
+        expr: LAT
+        data_type: NUMBER
+      - name: event_lon
+        expr: LON
+        data_type: NUMBER
+    time_dimensions:
+      - name: event_date
+        expr: EVENT_DATE
+        data_type: DATE
+    metrics:
+      - name: event_count
+        expr: COUNT(*)
+        synonyms: [hazards, disasters, events]
+  - name: customer_assets
+    description: SYNTHETIC link from fictional StratoSignal customers to REAL Marketplace vessels (MMSI) and aircraft (ICAO hex) for exposure questions.
+    base_table: {database: STRATOSIGNAL_MESH, schema: SYNTH, table: CUSTOMER_ASSETS}
+    primary_key: {columns: [ASSET_REF]}
+    dimensions:
+      - name: asset_ref
+        expr: ASSET_REF
+        data_type: VARCHAR
+      - name: asset_type
+        expr: ASSET_TYPE
+        data_type: VARCHAR
+        sample_values: [Vessel, Aircraft]
+      - name: asset_name
+        expr: ASSET_NAME
+        data_type: VARCHAR
+      - name: stratosignal_service
+        expr: STRATOSIGNAL_SERVICE
+        data_type: VARCHAR
+      - name: asset_customer_id
+        expr: CUSTOMER_ID
+        data_type: VARCHAR
+    metrics:
+      - name: linked_asset_count
+        expr: COUNT(*)
+  - name: exposure_customers
+    description: SYNTHETIC (fictional) StratoSignal customer accounts linked to real vessels/aircraft.
+    base_table: {database: STRATOSIGNAL_MESH, schema: SYNTH, table: CUSTOMERS}
+    primary_key: {columns: [CUSTOMER_ID]}
+    dimensions:
+      - name: exposure_customer_id
+        expr: CUSTOMER_ID
+        data_type: VARCHAR
+      - name: customer_name
+        expr: CUSTOMER_NAME
+        data_type: VARCHAR
+        synonyms: [customer, account]
+      - name: customer_segment
+        expr: SEGMENT
+        data_type: VARCHAR
+      - name: customer_region
+        expr: REGION
+        data_type: VARCHAR
+      - name: exposure_partner_id
+        expr: PARTNER_ID
+        data_type: VARCHAR
+    facts:
+      - name: acv_musd
+        expr: ANNUAL_CONTRACT_VALUE_MUSD
+        data_type: NUMBER
+    metrics:
+      - name: affected_customer_count
+        expr: COUNT(DISTINCT CUSTOMER_ID)
+  - name: exposure_partners
+    description: SYNTHETIC channel partners of the exposure customers.
+    base_table: {database: STRATOSIGNAL_MESH, schema: SYNTH, table: PARTNERS}
+    primary_key: {columns: [PARTNER_ID]}
+    dimensions:
+      - name: exposure_partner_key
+        expr: PARTNER_ID
+        data_type: VARCHAR
+      - name: partner_name
+        expr: PARTNER_NAME
+        data_type: VARCHAR
+        synonyms: [partner, service provider]
+  - name: pnt_assumptions
+    description: SYNTHETIC planning assumptions for sizing StratoSignal PNT opportunity (illustrative annual value per aircraft/vessel and attach rate; not StratoSignal pricing).
+    base_table: {database: STRATOSIGNAL_MESH, schema: SYNTH, table: PNT_OPPORTUNITY_ASSUMPTIONS}
+    primary_key: {columns: [ASSET_TYPE]}
+    dimensions:
+      - name: pnt_asset_type
+        expr: ASSET_TYPE
+        data_type: VARCHAR
+      - name: pnt_note
+        expr: NOTE
+        data_type: VARCHAR
+    facts:
+      - name: assumed_annual_pnt_revenue_usd
+        expr: ASSUMED_ANNUAL_PNT_REVENUE_USD
+        data_type: NUMBER
+      - name: assumed_attach_rate
+        expr: ASSUMED_ATTACH_RATE
+        data_type: NUMBER
+    metrics:
+      - name: annual_pnt_value_per_asset_usd
+        expr: MAX(assumed_annual_pnt_revenue_usd)
+      - name: pnt_attach_rate
+        expr: MAX(assumed_attach_rate)
+relationships:
+  - name: vessel_to_asset
+    left_table: vessels
+    right_table: customer_assets
+    relationship_columns:
+      - {left_column: MMSI, right_column: ASSET_REF}
+  - name: aircraft_to_asset
+    left_table: aircraft_presence
+    right_table: customer_assets
+    relationship_columns:
+      - {left_column: AIRCRAFT_ICAO, right_column: ASSET_REF}
+  - name: asset_to_customer
+    left_table: customer_assets
+    right_table: exposure_customers
+    relationship_columns:
+      - {left_column: CUSTOMER_ID, right_column: CUSTOMER_ID}
+  - name: customer_to_partner
+    left_table: exposure_customers
+    right_table: exposure_partners
+    relationship_columns:
+      - {left_column: PARTNER_ID, right_column: PARTNER_ID}
+module_custom_instructions:
+  sql_generation: |
+    GPS data is a single 20-minute ADS-B snapshot (2025-08-12 12:00-12:20 UTC); vessel data is two one-hour AIS samples (Feb 10 vs Mar 15 2026). Say "in this snapshot/sample", never imply a full day or live feed.
+    For "how much aviation traffic" use aircraft_presence.aircraft_count (distinct aircraft); for jamming rates by region use gps_cells.pct_aircraft_gps_degraded.
+    pct_aircraft_gps_degraded is a share of aircraft observations across H3 cells; the share of distinct aircraft is gps_degraded_aircraft_count / aircraft_count. When both appear, return both and name them differently (e.g. pct_cell_observations_degraded vs pct_distinct_aircraft_degraded).
+    For maps, always return latitude and longitude columns (gps_lat/gps_lon, ws_lat/ws_lon, vessel_lat/vessel_lon, event_lat/event_lon) and the H3 cell id when available.
+    For whitespace targeting, combine whitespace.has_terrestrial_coverage = FALSE with total_flights_observed (demand); group land cells by ws_country.
+    For customer exposure questions, only return rows with a customer_name (filter out vessels/aircraft not linked to an StratoSignal customer).
+    Strait of Hormuz vessel counts are per snapshot: always filter vessels.snapshot to one sample ('Mar 15 2026' by default, the spoofing sample) or group by snapshot. Never count vessels across both snapshots together.
+    When ranking by a score, sort with NULLS LAST and exclude 'Insufficient Data' risk ratings.
+    Customer names, partners, contract values and asset links are SYNTHETIC; vessels, aircraft, towers, risk and hazards are MARKETPLACE. Label results accordingly.
+    Round percentages to 1 decimal.
+  question_categorization: |
+    Handles aircraft, GPS/GNSS jamming and spoofing, ships and the Strait of Hormuz, cell towers, coverage whitespace, US county disaster risk, hazard events, and which (synthetic) customers' vessels or aircraft were exposed.
+    StratoSignal financial results, subscribers and ARPU belong to a different data source.
+verified_queries:
+  - name: gps_degraded_rate_by_region
+    question: "What share of aircraft reported degraded GPS by hotspot region?"
+    verified_by: maintainer
+    verified_at: 1794355200
+    use_as_onboarding_question: true
+    sql: |
+      SELECT hotspot_region,
+        ROUND(100 * SUM(degraded_aircraft) / NULLIF(SUM(aircraft), 0), 1) AS pct_aircraft_gps_degraded,
+        COUNT_IF(interference_level = 'High') AS high_interference_cells,
+        SUM(aircraft) AS aircraft_cell_observations
+      FROM __gps_cells
+      GROUP BY hotspot_region
+      ORDER BY pct_aircraft_gps_degraded DESC NULLS LAST
+  - name: baltic_aviation_traffic
+    question: "How many aircraft flew through the Baltic and how many had degraded GPS?"
+    verified_by: maintainer
+    verified_at: 1794355200
+    sql: |
+      SELECT aircraft_region,
+        COUNT(DISTINCT aircraft_icao) AS aircraft_count,
+        COUNT(DISTINCT IFF(gps_degraded, aircraft_icao, NULL)) AS gps_degraded_aircraft_count
+      FROM __aircraft_presence
+      WHERE aircraft_region = 'Baltic & Kaliningrad'
+      GROUP BY aircraft_region
+  - name: aircraft_by_hotspot_region
+    question: "How much aviation traffic passed through each GNSS interference hotspot?"
+    verified_by: maintainer
+    verified_at: 1794355200
+    sql: |
+      SELECT aircraft_region,
+        COUNT(DISTINCT aircraft_icao) AS aircraft_count,
+        COUNT(DISTINCT IFF(gps_degraded, aircraft_icao, NULL)) AS gps_degraded_aircraft_count
+      FROM __aircraft_presence
+      GROUP BY aircraft_region
+      ORDER BY aircraft_count DESC
+  - name: baltic_pnt_opportunity_inputs
+    question: "GPS jamming is up in the Baltic. How much aviation and maritime traffic is that, and what are the PNT sizing assumptions?"
+    verified_by: maintainer
+    verified_at: 1794355200
+    sql: |
+      SELECT p.pnt_asset_type,
+        p.assumed_annual_pnt_revenue_usd,
+        p.assumed_attach_rate,
+        p.pnt_note
+      FROM __pnt_assumptions AS p
+      ORDER BY p.pnt_asset_type
+  - name: high_interference_cells_map
+    question: "Map the high GPS interference cells"
+    verified_by: maintainer
+    verified_at: 1794355200
+    sql: |
+      SELECT gps_h3_cell, gps_lat, gps_lon, hotspot_region, gps_country,
+        ROUND(AVG(interference_score), 1) AS avg_interference_score
+      FROM __gps_cells
+      WHERE interference_level = 'High'
+      GROUP BY gps_h3_cell, gps_lat, gps_lon, hotspot_region, gps_country
+      ORDER BY avg_interference_score DESC
+  - name: hormuz_traffic_change
+    question: "How did vessel traffic and spoofing in the Strait of Hormuz change between February and March 2026?"
+    verified_by: maintainer
+    verified_at: 1794355200
+    use_as_onboarding_question: true
+    sql: |
+      SELECT snapshot, snapshot_date,
+        COUNT(*) AS vessel_count,
+        COUNT_IF(spoof_like) AS spoof_like_vessels,
+        ROUND(100 * COUNT_IF(spoof_like) / NULLIF(COUNT(*), 0), 1) AS pct_vessels_spoof_like
+      FROM __vessels
+      GROUP BY snapshot, snapshot_date
+      ORDER BY snapshot_date
+  - name: hormuz_traffic_by_type
+    question: "Show Hormuz vessel traffic by vessel type for both snapshots"
+    verified_by: maintainer
+    verified_at: 1794355200
+    sql: |
+      SELECT vessel_type, snapshot, snapshot_date, COUNT(*) AS vessel_count
+      FROM __vessels
+      GROUP BY vessel_type, snapshot, snapshot_date
+      ORDER BY vessel_type, snapshot_date
+  - name: customers_affected_hormuz
+    question: "Which of our customers had vessels with spoof-like position jumps in the Strait of Hormuz in March?"
+    verified_by: maintainer
+    verified_at: 1794355200
+    use_as_onboarding_question: true
+    sql: |
+      SELECT c.customer_name, p.partner_name,
+        COUNT(DISTINCT v.mmsi) AS vessel_count,
+        COUNT_IF(v.spoof_like) AS spoof_like_vessels
+      FROM __vessels AS v
+      JOIN __customer_assets AS a ON v.mmsi = a.asset_ref
+      JOIN __exposure_customers AS c ON a.asset_customer_id = c.exposure_customer_id
+      LEFT JOIN __exposure_partners AS p ON c.exposure_partner_id = p.exposure_partner_key
+      WHERE v.snapshot = 'Mar 15 2026' AND a.asset_type = 'Vessel'
+      GROUP BY c.customer_name, p.partner_name
+      HAVING COUNT_IF(v.spoof_like) > 0
+      ORDER BY spoof_like_vessels DESC, vessel_count DESC
+  - name: customer_vessels_by_snapshot
+    question: "How many of our customers' vessels were in the Strait of Hormuz in each snapshot?"
+    verified_by: maintainer
+    verified_at: 1794355200
+    sql: |
+      SELECT v.snapshot, v.snapshot_date,
+        COUNT(DISTINCT v.mmsi) AS vessel_count,
+        COUNT_IF(v.spoof_like) AS spoof_like_vessels,
+        COUNT(DISTINCT c.exposure_customer_id) AS affected_customer_count
+      FROM __vessels AS v
+      JOIN __customer_assets AS a ON v.mmsi = a.asset_ref
+      JOIN __exposure_customers AS c ON a.asset_customer_id = c.exposure_customer_id
+      WHERE a.asset_type = 'Vessel'
+      GROUP BY v.snapshot, v.snapshot_date
+      ORDER BY v.snapshot_date
+  - name: customer_aircraft_baltic
+    question: "Which of our aviation customers had aircraft with degraded GPS in the Baltic?"
+    verified_by: maintainer
+    verified_at: 1794355200
+    sql: |
+      SELECT c.customer_name,
+        COUNT(DISTINCT ap.aircraft_icao) AS aircraft_count,
+        COUNT(DISTINCT IFF(ap.gps_degraded, ap.aircraft_icao, NULL)) AS gps_degraded_aircraft_count
+      FROM __aircraft_presence AS ap
+      JOIN __customer_assets AS a ON ap.aircraft_icao = a.asset_ref
+      JOIN __exposure_customers AS c ON a.asset_customer_id = c.exposure_customer_id
+      WHERE ap.aircraft_region = 'Baltic & Kaliningrad'
+      GROUP BY c.customer_name
+      ORDER BY gps_degraded_aircraft_count DESC, aircraft_count DESC
+  - name: global_whitespace_summary
+    question: "What share of the Earth and of land has no terrestrial cell coverage?"
+    verified_by: maintainer
+    verified_at: 1794355200
+    use_as_onboarding_question: true
+    sql: |
+      SELECT surface,
+        COUNT(*) AS cell_count,
+        COUNT_IF(NOT has_terrestrial_coverage) AS whitespace_cells,
+        ROUND(100 * COUNT_IF(NOT has_terrestrial_coverage) / NULLIF(COUNT(*), 0), 1) AS pct_cells_without_towers
+      FROM __whitespace
+      GROUP BY surface
+  - name: top_whitespace_regions_with_air_traffic
+    question: "Top 10 countries with high air traffic and no terrestrial coverage. Map it."
+    verified_by: maintainer
+    verified_at: 1794355200
+    sql: |
+      SELECT ws_country,
+        COUNT(*) AS whitespace_cells,
+        SUM(flights_observed) AS total_flights_observed,
+        ROUND(AVG(ws_lat), 2) AS ws_lat,
+        ROUND(AVG(ws_lon), 2) AS ws_lon
+      FROM __whitespace
+      WHERE has_terrestrial_coverage = FALSE AND surface = 'Land' AND ws_country IS NOT NULL
+      GROUP BY ws_country
+      ORDER BY total_flights_observed DESC
+      LIMIT 10
+  - name: whitespace_cells_map
+    question: "Map the uncovered cells with the most air traffic"
+    verified_by: maintainer
+    verified_at: 1794355200
+    sql: |
+      SELECT ws_h3_cell, ws_lat, ws_lon, surface, ws_country, SUM(flights_observed) AS total_flights_observed
+      FROM __whitespace
+      WHERE has_terrestrial_coverage = FALSE
+      GROUP BY ws_h3_cell, ws_lat, ws_lon, surface, ws_country
+      ORDER BY total_flights_observed DESC
+      LIMIT 25
+  - name: highest_risk_counties
+    question: "Which US counties have the highest FEMA risk scores?"
+    verified_by: maintainer
+    verified_at: 1794355200
+    sql: |
+      SELECT county_name, state, risk_rating,
+        ROUND(AVG(risk_score), 1) AS avg_risk_score,
+        SUM(expected_annual_loss_usd) AS total_expected_annual_loss_usd
+      FROM __county_risk
+      WHERE risk_rating <> 'Insufficient Data'
+      GROUP BY county_name, state, risk_rating
+      ORDER BY avg_risk_score DESC NULLS LAST
+      LIMIT 10
+  - name: hazard_events_by_type
+    question: "How many hazard events are there by type?"
+    verified_by: maintainer
+    verified_at: 1794355200
+    sql: |
+      SELECT event_type_name, COUNT(*) AS event_count
+      FROM __hazard_events
+      GROUP BY event_type_name
+      ORDER BY event_count DESC
+  - name: towers_total
+    question: "How many cell towers are in the OpenCelliD data and how many are 5G?"
+    verified_by: maintainer
+    verified_at: 1794355200
+    sql: |
+      SELECT SUM(tower_count) AS total_towers, SUM(nr_5g) AS total_5g_towers, SUM(lte_4g) AS total_4g_towers
+      FROM __towers

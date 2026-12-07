@@ -1,0 +1,16 @@
+-- Sanity checks: these must match the numbers the Global Mesh app shows.
+USE WAREHOUSE STRATOSIGNAL_MESH_WH;
+USE SCHEMA STRATOSIGNAL_MESH.MKT;
+-- GPS: app shows 14,990 aircraft, 85 high / 57 medium cells, Caucasus ~31%, Myanmar ~18%, Baltic ~14%, Black Sea ~12%, East Med ~11%, rest ~1.5%
+SELECT 'gps_cells' k, SUM(AIRCRAFT) aircraft_sum, COUNT_IF(INTERFERENCE_LEVEL='High') high, COUNT_IF(INTERFERENCE_LEVEL='Medium') medium, COUNT(*) cells, COUNT(COUNTRY) with_country FROM GPS_INTERFERENCE_CELLS;
+SELECT HOTSPOT_REGION, ROUND(100*SUM(DEGRADED_AIRCRAFT)/SUM(AIRCRAFT),1) pct_degraded, SUM(AIRCRAFT) aircraft_cells FROM GPS_INTERFERENCE_CELLS GROUP BY 1 ORDER BY 2 DESC;
+SELECT HOTSPOT_REGION, COUNT(DISTINCT AIRCRAFT_ICAO) aircraft, COUNT_IF(GPS_DEGRADED) degraded FROM AIRCRAFT_REGION_PRESENCE GROUP BY 1 ORDER BY 2 DESC;
+SELECT COUNT(DISTINCT AIRCRAFT_ICAO) distinct_aircraft FROM AIRCRAFT_REGION_PRESENCE;
+-- Hormuz: app shows 6,962 -> 2,955 vessels, 13 -> 401 spoof-like, tankers 255 -> 281
+SELECT SNAPSHOT, COUNT(*) vessels, COUNT_IF(SPOOF_LIKE) spoof_like, COUNT_IF(VESSEL_TYPE='Tanker') tankers, COUNT_IF(VESSEL_TYPE='Other / unknown') other FROM HORMUZ_VESSELS GROUP BY 1 ORDER BY 1;
+-- Towers 5,256,962; whitespace 5,882 cells, 1,336 covered, 1,657 land, 683 land uncovered
+SELECT SUM(TOWERS) towers, COUNT(*) tower_cells FROM TOWER_CELLS;
+SELECT COUNT(*) cells, COUNT_IF(HAS_TERRESTRIAL_COVERAGE) covered, COUNT_IF(SURFACE='Land') land, COUNT_IF(SURFACE='Land' AND NOT HAS_TERRESTRIAL_COVERAGE) land_uncovered, COUNT(COUNTRY) with_country FROM WHITESPACE_CELLS;
+-- FEMA 3,231 counties, 15 Very High, EAL $76.7B; Ambee 619 events (app count)
+SELECT COUNT(*) counties, COUNT_IF(RISK_RATING='Very High') very_high, ROUND(SUM(EXPECTED_ANNUAL_LOSS_USD)/1e9,1) eal_b FROM US_COUNTY_RISK;
+SELECT COUNT(*) events, COUNT(DISTINCT EVENT_TYPE) types FROM HAZARD_EVENTS;
